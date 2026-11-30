@@ -1,7 +1,8 @@
-# Building Blocks Tested (draft — stage 1)
+# Building Blocks Tested
 
-What the prototype exercised, what worked, and what did not. To be
-finalized after the real model-backed run (stage 2).
+What the prototype exercised, what worked, and what did not. Finalized
+30 Nov 2026 after the real model-backed run (session `brief-or-1`,
+OpenRouter free).
 
 ## Agent execution
 
@@ -9,8 +10,12 @@ finalized after the real model-backed run (stage 2).
   `agent.run(prompt)` completes and returns `result.text` + `result.session_id`.
   Two turns ran: smoke test (`hello_tool`, session `smoke-1`) and the brief
   agent (session `brief-demo-1`).
-- **Not proven yet.** Whether the model actually drives the tool loop
-  (echo never calls tools). Needs a real model (see BLOCKERS.md).
+- **Worked (real model).** Session `brief-or-1` (30 Nov 2026 ~10.28 WIB,
+  `nvidia/nemotron-3-ultra-550b-a55b:free` via OpenRouter): the model drove
+  the tool loop — `read_notes`, `count_entries`, `write_brief` were all
+  called, the brief was written to `out/brief.md` (9 entries, 24–29 Nov
+  2026), and the run completed with `run.completed` in the event log
+  (15 events, 2 messages for the session).
 
 ## Tools (structured, policy-gated)
 
@@ -25,29 +30,34 @@ finalized after the real model-backed run (stage 2).
   `.openminion/state/openminion.db` records the turn tool allowlist
   (`read_notes,count_entries,write_brief`) — the runtime registered the
   tools for the turn; echo just never invoked them.
-- **Not tested yet.** The write-tool confirmation path in a live turn
-  (default policy `require_confirm`). The Python API exposes
-  `agent.run(..., approval_callback=...)` with signature
-  `Callable[[str, dict, str], bool]` — stage 2 will pass a logging
-  callback that records each approval request and auto-approves, so the
-  confirmation behavior is observed and recorded instead of blocking.
+- **Worked (real model).** The write-tool confirmation path was exercised
+  in session `brief-or-1`: one approval was requested for `write_brief`
+  (context `call-a6cef492-28b0-4e19-b615-37130826b166`) and auto-approved
+  by the logging callback in `run_real.py`; the write then succeeded and
+  `out/brief.md` exists. Read-only tools were not prompted, as the
+  default policy promises (`allow_read_only_without_prompt=true`).
 
 ## Sessions
 
 - **Worked.** Sessions are durable in SQLite
-  (`.openminion/state/openminion.db`): 2 sessions, 4 messages, 28 events
-  after the two echo turns. `smoke-1` and `brief-demo-1` both `active`,
-  with inbound prompt + outbound reply stored per session.
+  (`.openminion/state/openminion.db`): 6 sessions, 17 messages, 133 events
+  after the echo turns plus the real-model run. `smoke-1` and
+  `brief-demo-1` both `active`, with inbound prompt + outbound reply
+  stored per session; `brief-or-1` added 15 events and 2 messages.
 - **Not tested yet.** Resuming a session in a second process and having
   the agent refer back to the previous brief (memory across runs).
 
 ## Memory
 
-- **Not tested yet.** `memory_records` / `memory_vectors` tables exist but
-  are empty (0 rows) after echo turns. Stage 2: check whether a real-model
-  run writes memory records, and whether the "automatic memory extractor"
-  first-request behavior reported by the Go-Live Gate entry reproduces
-  here.
+- **Observed (real model).** The memory pipeline ran during
+  `brief-or-1`: the event log shows `memory.context.built`,
+  `memory.capture.result`, and `knowledge_graph.query.*` events. But
+  `memory_records` and `memory_vectors` are still 0 rows after the run —
+  the capture produced no persisted records. No `submit_output` tool call
+  (the automatic-memory-extractor first request reported by the Go-Live
+  Gate entry) was observed in this run. Open question for the team:
+  what does `memory.capture.result` persist, if anything, in a one-shot
+  run?
 
 ## Models / providers
 
@@ -70,8 +80,24 @@ finalized after the real model-backed run (stage 2).
   literals (`[::1]`, …). No HTTP request is ever made. Workaround: unset
   `NO_PROXY`/`no_proxy` + proxy vars for local runs. Repro:
   `repro_ollama.py`. Candidate for the hackathon bug-fix bonus (stage 2).
-- **Not tested yet.** Any hosted provider call (no key in the environment),
-  Cortensor Portal, or a larger local model.
+- **Worked (real model, OpenRouter free).** Session `brief-or-1`
+  (30 Nov 2026): `nvidia/nemotron-3-ultra-550b-a55b:free` through
+  OpenRouter answered every request, called all three tools, and finished
+  the run in ~1 minute end to end. Cost $0. Free-tier limits: 20
+  req/min, 50/day. Setup: `openminion setup --provider openrouter
+  --model nvidia/nemotron-3-ultra-550b-a55b:free` (see `run_real.py`,
+  `run_with_openrouter.py`).
+- **Broke (real model, Z.ai free).** Three attempts failed: session
+  `brief-real-1` was refused by the SDK task-context guard ("I could not
+  safely update the task conditions" — the model answered in plain text,
+  no tool call, no `task_update`); `brief-real-2` and `brief-real-3`
+  hit Z.ai 429 rate limits. Direct probes: plain chat with
+  `glm-4.7-flash` works, but tool-calling requests get 429 code 1305
+  "service may be temporarily overloaded"; non-flash models get 429 code
+  1113 "Insufficient balance or no resource package". Only
+  `glm-4.7-flash` is free and its free quota is congested. Z.ai is kept
+  as a fallback (`run_with_zai.py`).
+- **Not tested yet.** Cortensor Portal, or a larger local model.
 
 ## Diagnostics / inspection
 
@@ -89,8 +115,14 @@ finalized after the real model-backed run (stage 2).
   `default_action=require_confirm`, `allow_read_only_without_prompt=true`.
   Read-only tools are declared with `min_scope="READ_ONLY",
   idempotent=True`; the write tool is a bare `@tool` (write scope).
-- **Not tested yet.** Live confirmation prompting / approval callback
-  behavior (stage 2).
+- **Worked (live).** Session `brief-or-1` exercised the approval callback
+  (`agent.run(..., approval_callback=...)`,
+  `Callable[[str, dict, str], bool]`): one `write_brief` approval was
+  requested and auto-approved by the logging callback in `run_real.py`;
+  read-only tools were not prompted. A documented non-interactive
+  approval-callback example is still missing from the getting-started
+  docs — the interactive `/permissions` flow and the config-file bypass
+  are the only ones shown.
 
 ## Not used in this prototype
 
