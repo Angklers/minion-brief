@@ -1,0 +1,8 @@
+.venv/
+.openminion/
+__pycache__/
+*.pyc
+out/
+.pytest_cache/
+.pytest_cache/
+*.egg-info/
